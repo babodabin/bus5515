@@ -128,6 +128,9 @@ main{max-width:460px;margin:0 auto;padding:28px 22px 32px}
 .blink{animation:blink 1s ease-in-out infinite}
 @keyframes blink{0%,100%{opacity:1}50%{opacity:.2}}
 @media (prefers-reduced-motion: reduce){.blink{animation:none}}
+.alarm{display:flex;align-items:center;gap:12px;margin:0 0 14px;padding:14px 16px;border-radius:16px;background:var(--warn);color:#fff}
+.alarm p{margin:0;flex:1;font-size:18px;font-weight:600;line-height:1.35}
+.alarm .btn{flex:none;padding:0 20px;background:#fff;color:var(--warn-text);border-color:#fff}
 [hidden]{display:none!important}
 </style>
 </head>
@@ -192,8 +195,11 @@ main{max-width:460px;margin:0 auto;padding:28px 22px 32px}
         <g id="marks"></g>
       </svg>
     </div>
+    <div class="alarm" id="alarmBanner" role="alert" hidden><p id="alarmText"></p><button class="btn" id="alarmOk">확인</button></div>
     <div id="list"></div>
     <div class="fixbar"><button class="btn primary" id="came">지금 버스 왔어요</button></div>
+    <div class="fixbar" style="margin-top:10px"><button class="btn" id="alarmToggle" aria-pressed="false"></button></div>
+    <p class="small" id="alarmHint" style="margin-top:8px" hidden></p>
     <div class="ask" id="ask" hidden>
       <p>방금 온 버스가 어떤 거예요?</p>
       <div class="fixbar" style="margin-top:0">
@@ -300,6 +306,80 @@ function setHand(id,deg,r){const [x,y]=pt(deg,r);const el=$(id);el.setAttribute(
 let current=null, raf=null, lastSec=-1;
 function nowMin(d){ let m=d.getHours()*60+d.getMinutes(); if(m<240) m+=1440; return m; }
 
+// ---- 다음 버스 5분 전 알람 (앱이 열려 있을 때만) ----
+const ALARM_MIN=5;
+let alarmOn=false; try{ alarmOn=localStorage.getItem("alarm5515")==="1"; }catch(e){}
+let alarmDone=new Set(), alarmPrime=true, alarmBus=null, audioCtx=null, beepTimer=null, wakeLock=null, wakeBusy=false;
+function unlockAudio(){
+  try{
+    if(!audioCtx){ const AC=window.AudioContext||window.webkitAudioContext; if(!AC) return; audioCtx=new AC(); }
+    if(audioCtx.state!=="running") audioCtx.resume().catch(()=>{});
+    const s=audioCtx.createBufferSource(); s.buffer=audioCtx.createBuffer(1,1,22050); s.connect(audioCtx.destination); s.start(0);
+  }catch(e){}
+}
+function beepOnce(){
+  try{
+    if(navigator.vibrate) navigator.vibrate([200,100,200]);
+    if(!audioCtx) return;
+    if(audioCtx.state!=="running") audioCtx.resume().catch(()=>{});
+    const t0=audioCtx.currentTime+0.02;
+    [0,0.25,0.5].forEach(d=>{
+      const o=audioCtx.createOscillator(), g=audioCtx.createGain();
+      o.type="sine"; o.frequency.value=880;
+      g.gain.setValueAtTime(0.0001,t0+d); g.gain.exponentialRampToValueAtTime(0.6,t0+d+0.02); g.gain.exponentialRampToValueAtTime(0.0001,t0+d+0.18);
+      o.connect(g); g.connect(audioCtx.destination); o.start(t0+d); o.stop(t0+d+0.2);
+    });
+  }catch(e){}
+}
+function stopBeep(){ if(beepTimer){ clearInterval(beepTimer); beepTimer=null; } }
+function startBeep(){ stopBeep(); let n=0; beepOnce(); beepTimer=setInterval(()=>{ if(++n>=10){ stopBeep(); return; } beepOnce(); },1500); }
+function hideAlarm(){ stopBeep(); alarmBus=null; $("alarmBanner").hidden=true; }
+function alarmText(x,left){ return (left<=0?"지금 ":left+"분 뒤 ")+x.hhmm+(x.b?" B":"")+" 버스가 와요"; }
+function checkAlarm(type,buses,nm){
+  if(!alarmOn||!current) return;
+  const prime=alarmPrime; alarmPrime=false;
+  buses.forEach(x=>{
+    const left=x.m-nm, k=current+":"+type+":"+x.m;
+    if(left>=1 && left<=ALARM_MIN && !alarmDone.has(k)){
+      alarmDone.add(k);
+      if(!prime){ alarmBus={type:type,m:x.m}; $("alarmText").textContent=alarmText(x,left); $("alarmBanner").hidden=false; startBeep(); }
+    }
+  });
+  if(alarmBus){
+    const x=alarmBus.type===type && DATA[type][current].buses.find(b=>b.m===alarmBus.m);
+    if(!x || x.m<nm) hideAlarm(); else $("alarmText").textContent=alarmText(x,x.m-nm);
+  }
+}
+async function syncWake(){
+  if(wakeBusy) return; wakeBusy=true;
+  const want=alarmOn && !!current && document.documentElement.dataset.view==="detail" && document.visibilityState==="visible";
+  try{
+    if(want && !wakeLock && navigator.wakeLock){ wakeLock=await navigator.wakeLock.request("screen"); wakeLock.addEventListener("release",()=>{ wakeLock=null; }); }
+    else if(!want && wakeLock){ const w=wakeLock; wakeLock=null; await w.release(); }
+  }catch(e){ wakeLock=null; }
+  wakeBusy=false;
+}
+function renderAlarmUI(){
+  const b=$("alarmToggle");
+  b.textContent=alarmOn?"5분 전 알람 켜짐":"5분 전 알람 꺼짐";
+  b.className="btn"+(alarmOn?" on":""); b.setAttribute("aria-pressed",alarmOn?"true":"false");
+  $("alarmHint").hidden=!alarmOn;
+  $("alarmHint").textContent="다음 버스 5분 전에 소리와 화면으로 알려줘요. 이 화면을 열어 둔 동안만 울려요"
+    +(navigator.wakeLock?" (알람이 켜져 있으면 화면이 꺼지지 않아요).":". 화면이 꺼지면 울리지 않아요.")
+    +" 무음 모드에서는 소리가 안 날 수 있어요.";
+}
+$("alarmToggle").addEventListener("click",()=>{
+  alarmOn=!alarmOn;
+  try{ localStorage.setItem("alarm5515",alarmOn?"1":"0"); }catch(e){}
+  if(alarmOn){ unlockAudio(); alarmPrime=true; lastSec=-1; } else hideAlarm();
+  renderAlarmUI(); syncWake();
+});
+$("alarmOk").addEventListener("click",hideAlarm);
+document.addEventListener("click",()=>{ if(alarmOn) unlockAudio(); });
+document.addEventListener("touchend",()=>{ if(alarmOn) unlockAudio(); },{passive:true});
+document.addEventListener("visibilitychange",syncWake);
+renderAlarmUI();
+
 function tick(){
   const now=new Date();
   const h=now.getHours(), m=now.getMinutes(), s=now.getSeconds(), ms=now.getMilliseconds();
@@ -317,6 +397,7 @@ function render(now){
   const next=d.buses.filter(x=>x.m>=nm).slice(0,3);
   const nowDeg=(nowF%60)*6;
   const warn=next.length>0 && (next[0].m-nm)<=WARN_MIN;
+  checkAlarm(type,next,nm);
   const marks=$("marks"); marks.innerHTML="";
   const inHour=next.filter(x=>x.m-nowF<60);
   if(inHour.length){
@@ -358,9 +439,11 @@ function render(now){
 function show(view){
   ["home","settings","detail","editor"].forEach(v=>$(v).hidden=(v!==view));
   document.documentElement.dataset.view=view;
+  if(view!=="detail") hideAlarm();
+  syncWake();
 }
 function open(stop){
-  current=stop; lastSec=-1;
+  current=stop; lastSec=-1; alarmPrime=true; hideAlarm();
   document.documentElement.dataset.stop=stop;
   $("ask").hidden=true; $("toast").textContent="";
   $("where").textContent=INFO[stop].name; $("whereSub").textContent=INFO[stop].sub;
