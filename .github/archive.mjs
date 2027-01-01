@@ -1,5 +1,6 @@
 // 서버(40일 뒤 삭제)의 버스 도착 기록을 날짜별 파일로 영구 보관
 import fs from "node:fs";
+fs.mkdirSync("data", { recursive: true });
 const r = await fetch("https://bus5515.aaspzh.workers.dev/times");
 if (!r.ok) throw new Error("서버 응답 " + r.status);
 const { rows } = await r.json(); if (!Array.isArray(rows) || !rows.length) throw new Error("기록 없음");
