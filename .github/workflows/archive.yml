@@ -1,0 +1,20 @@
+name: 버스 기록 보관
+on:
+  schedule:
+    - cron: "40 16 * * *" # 한국 새벽 1시 40분, 막차 뒤
+  workflow_dispatch:
+  push:
+    paths: [".github/archive.mjs", ".github/workflows/archive.yml"]
+permissions:
+  contents: write
+jobs:
+  save:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: node .github/archive.mjs
+      - run: |
+          git config user.name "bus5515-archive"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data
+          git diff --cached --quiet || (git commit -m "버스 기록 보관" && git pull --rebase && git push)
